@@ -22,15 +22,32 @@ package hu.blackbelt.judo.meta.expression.adapters.asm;
 
 import static org.hamcrest.CoreMatchers.is;
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.File;
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.StreamSupport;
 
+import org.eclipse.emf.common.notify.Adapter;
 import org.eclipse.emf.common.notify.Notifier;
+import org.eclipse.emf.ecore.EObject;
+import org.eclipse.emf.ecore.EStructuralFeature;
+import org.eclipse.emf.ecore.resource.Resource;
+import org.eclipse.emf.ecore.resource.ResourceSet;
+import org.eclipse.emf.ecore.util.EContentAdapter;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -38,9 +55,13 @@ import org.junit.jupiter.api.Test;
 import com.google.common.collect.ImmutableMap;
 
 import hu.blackbelt.judo.meta.expression.ExecutionContextOnAsmTest;
+import hu.blackbelt.judo.meta.expression.adapters.measure.MeasureChangedHandler;
 import hu.blackbelt.judo.meta.expression.adapters.measure.MeasureProvider;
+import hu.blackbelt.judo.meta.measure.BaseMeasure;
 import hu.blackbelt.judo.meta.measure.Measure;
 import hu.blackbelt.judo.meta.measure.Unit;
+import hu.blackbelt.judo.meta.measure.runtime.MeasureModel;
+import hu.blackbelt.judo.meta.measure.util.builder.MeasureBuilders;
 
 public class AsmMeasureProviderTest extends ExecutionContextOnAsmTest {
 
@@ -156,6 +177,152 @@ public class AsmMeasureProviderTest extends ExecutionContextOnAsmTest {
     @Test
     public void testGetMeasures() {
         assertThat(measureProvider.getMeasures().count(), is(7L));
+    }
+
+    // TP-35 [CONC single measure dispatcher] (JNG-6461, design D11)
+
+    @Test
+    public void testSingleMeasureChangeAdapterPerResourceSet() {
+        final ResourceSet measureResourceSet = measureModel.getResourceSet();
+
+        new AsmModelAdapter(asmModel.getResourceSet(), measureResourceSet);
+        new AsmModelAdapter(asmModel.getResourceSet(), measureResourceSet);
+        new AsmMeasureProvider(measureResourceSet).setMeasureChangeHandler(null);
+
+        assertEquals(1, contentAdapters(measureResourceSet), "content adapters on the measure ResourceSet");
+        for (final EObject o : allEObjects(measureResourceSet)) {
+            assertEquals(1, contentAdapters(o), "content adapters on " + o);
+        }
+    }
+
+    @Test
+    public void testEveryHandlerNotifiedOnceAndNullHandlerIgnored() {
+        final ResourceSet measureResourceSet = measureModel.getResourceSet();
+        new AsmModelAdapter(asmModel.getResourceSet(), measureResourceSet);
+        new AsmModelAdapter(asmModel.getResourceSet(), measureResourceSet);
+        final CountingHandler first = new CountingHandler();
+        final CountingHandler second = new CountingHandler();
+        new AsmMeasureProvider(measureResourceSet).setMeasureChangeHandler(first);
+        new AsmMeasureProvider(measureResourceSet).setMeasureChangeHandler(null);
+        new AsmMeasureProvider(measureResourceSet).setMeasureChangeHandler(second);
+
+        final BaseMeasure temperature = MeasureBuilders.newBaseMeasureBuilder()
+                .withName("Temperature").withNamespace("demo::measures")
+                .withUnits(MeasureBuilders.newUnitBuilder().withName("kelvin").withSymbol("K").build())
+                .build();
+        measureResourceSet.getResources().get(0).getContents().add(temperature);
+
+        assertEquals(1, first.added.get());
+        assertEquals(1, second.added.get());
+        assertEquals(0, first.changed.get() + first.removed.get());
+        assertEquals(0, second.changed.get() + second.removed.get());
+    }
+
+    @Test
+    public void testConcurrentAdapterConstructionDoesNotCorruptMeasureModel() throws Exception {
+        final int threads = 4;
+        final int iterations = 200;
+        final File northwindMeasure = new File(AsmMeasureProviderTest.class.getResource("/northwind-measure.model").toURI());
+        final String reference = dump(loadMeasure(northwindMeasure));
+        final ResourceSet asmResourceSet = asmModel.getResourceSet();
+
+        final ExecutorService executor = Executors.newFixedThreadPool(threads);
+        try {
+            for (int i = 0; i < iterations; i++) {
+                final ResourceSet measureResourceSet = loadMeasure(northwindMeasure);
+                final CyclicBarrier barrier = new CyclicBarrier(threads);
+                final List<Future<?>> futures = new ArrayList<>();
+                for (int t = 0; t < threads; t++) {
+                    futures.add(executor.submit(() -> {
+                        barrier.await();
+                        new AsmModelAdapter(asmResourceSet, measureResourceSet);
+                        return null;
+                    }));
+                }
+                for (final Future<?> future : futures) {
+                    future.get(60, TimeUnit.SECONDS); // rethrows any construction failure
+                }
+                assertEquals(1, contentAdapters(measureResourceSet), "iteration " + i + ": content adapters");
+                assertEquals(reference, dump(measureResourceSet), "iteration " + i + ": measure model dump");
+            }
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    private static ResourceSet loadMeasure(final File file) throws Exception {
+        return MeasureModel.loadMeasureModel(MeasureModel.LoadArguments.measureLoadArgumentsBuilder()
+                .file(file).name("northwind").validateModel(false)).getResourceSet();
+    }
+
+    private static List<EObject> allEObjects(final ResourceSet resourceSet) {
+        final List<EObject> result = new ArrayList<>();
+        for (final Resource resource : new ArrayList<>(resourceSet.getResources())) {
+            resource.getAllContents().forEachRemaining(result::add);
+        }
+        return result;
+    }
+
+    private static int contentAdapters(final Notifier notifier) {
+        int count = 0;
+        for (final Adapter adapter : notifier.eAdapters()) {
+            if (adapter instanceof EContentAdapter) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    /** Canonical text dump: class, URI fragment and every non-derived, non-transient feature value. */
+    private static String dump(final ResourceSet resourceSet) {
+        final StringBuilder sb = new StringBuilder();
+        for (final EObject o : allEObjects(resourceSet)) {
+            sb.append(o.eClass().getName()).append(' ').append(fragment(o)).append('{');
+            for (final EStructuralFeature feature : o.eClass().getEAllStructuralFeatures()) {
+                if (feature.isDerived() || feature.isTransient()) {
+                    continue;
+                }
+                final Object value = o.eGet(feature, false);
+                sb.append(feature.getName()).append('=');
+                if (value instanceof Collection) {
+                    sb.append('[');
+                    for (final Object element : (Collection<?>) value) {
+                        sb.append(element instanceof EObject ? fragment((EObject) element) : String.valueOf(element)).append(',');
+                    }
+                    sb.append(']');
+                } else {
+                    sb.append(value instanceof EObject ? fragment((EObject) value) : String.valueOf(value));
+                }
+                sb.append(';');
+            }
+            sb.append("}\n");
+        }
+        return sb.toString();
+    }
+
+    private static String fragment(final EObject o) {
+        return o.eResource() == null ? "<detached>" : o.eResource().getURIFragment(o);
+    }
+
+    private static final class CountingHandler implements MeasureChangedHandler<Measure> {
+        private final AtomicInteger added = new AtomicInteger();
+        private final AtomicInteger changed = new AtomicInteger();
+        private final AtomicInteger removed = new AtomicInteger();
+
+        @Override
+        public void measureAdded(final Measure measure) {
+            added.incrementAndGet();
+        }
+
+        @Override
+        public void measureChanged(final Measure measure) {
+            changed.incrementAndGet();
+        }
+
+        @Override
+        public void measureRemoved(final Measure measure) {
+            removed.incrementAndGet();
+        }
     }
 
     private Optional<Measure> getMeasureByName(final String measureName) {

@@ -40,6 +40,7 @@ import org.eclipse.emf.ecore.util.EContentAdapter;
 import org.slf4j.Logger;
 
 import java.util.*;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import java.util.stream.StreamSupport;
@@ -124,55 +125,91 @@ public class AsmMeasureProvider implements MeasureProvider<Measure, Unit> {
 
     @Override
     public void setMeasureChangeHandler(final MeasureChangedHandler measureChangeHandler) {
-        resourceSet.eAdapters().add(new EContentAdapter() {
-            @Override
-            public void notifyChanged(final Notification notification) {
-                super.notifyChanged(notification);
+        // A null handler is a no-op: nothing is registered, so nothing is ever dispatched to it.
+        if (measureChangeHandler == null) {
+            return;
+        }
+        MeasureChangeDispatcher.of(resourceSet).register(measureChangeHandler);
+    }
 
-                if (measureChangeHandler == null) {
-                    return;
-                }
+    /**
+     * The single measure-change content adapter of a measure {@link ResourceSet}. Every
+     * {@link #setMeasureChangeHandler(MeasureChangedHandler)} call registers its handler here instead of installing
+     * its own {@link EContentAdapter}: installing a content adapter walks and mutates the whole model, which races
+     * with concurrent readers (JNG-6461). Lookup-or-attach runs under {@code synchronized (resourceSet)}, so the
+     * walk happens exactly once per ResourceSet.
+     */
+    static final class MeasureChangeDispatcher extends EContentAdapter {
 
-                switch (notification.getEventType()) {
-                    case Notification.ADD:
-                    case Notification.ADD_MANY:
-                        if (notification.getNewValue() instanceof BaseMeasure) {
-                            measureChangeHandler.measureAdded(notification.getNewValue());
-                        } else if (notification.getNewValue() instanceof DerivedMeasure) {
-                            measureChangeHandler.measureAdded(notification.getNewValue());
-                        } else if (notification.getNewValue() instanceof Collection) {
-                            ((Collection) notification.getNewValue()).forEach(newValue -> {
-                                if (newValue instanceof BaseMeasure) {
-                                    measureChangeHandler.measureAdded(newValue);
-                                } else if (newValue instanceof DerivedMeasure) {
-                                    measureChangeHandler.measureAdded(newValue);
-                                }
-                            });
-                        } else if (notification.getFeatureID(DerivedMeasure.class) == MeasurePackage.DERIVED_MEASURE__TERMS) {
-                            measureChangeHandler.measureChanged(notification.getNotifier());
-                        }
-                        break;
-                    case Notification.REMOVE:
-                    case Notification.REMOVE_MANY:
-                        if (notification.getOldValue() instanceof BaseMeasure) {
-                            measureChangeHandler.measureRemoved(notification.getOldValue());
-                        } else if (notification.getOldValue() instanceof DerivedMeasure) {
-                            measureChangeHandler.measureRemoved(notification.getOldValue());
-                        } else if (notification.getOldValue() instanceof Collection) {
-                            ((Collection) notification.getOldValue()).forEach(oldValue -> {
-                                if (oldValue instanceof BaseMeasure) {
-                                    measureChangeHandler.measureRemoved(oldValue);
-                                } else if (oldValue instanceof DerivedMeasure) {
-                                    measureChangeHandler.measureRemoved(oldValue);
-                                }
-                            });
-                        } else if (notification.getFeatureID(DerivedMeasure.class) == MeasurePackage.DERIVED_MEASURE__TERMS) {
-                            measureChangeHandler.measureChanged(notification.getNotifier());
-                        }
-                        break;
+        private final List<MeasureChangedHandler> handlers = new CopyOnWriteArrayList<>();
+
+        static MeasureChangeDispatcher of(final ResourceSet resourceSet) {
+            synchronized (resourceSet) {
+                for (final Object adapter : resourceSet.eAdapters()) {
+                    if (adapter instanceof MeasureChangeDispatcher) {
+                        return (MeasureChangeDispatcher) adapter;
+                    }
                 }
+                final MeasureChangeDispatcher dispatcher = new MeasureChangeDispatcher();
+                resourceSet.eAdapters().add(dispatcher);
+                return dispatcher;
             }
-        });
+        }
+
+        void register(final MeasureChangedHandler handler) {
+            if (handler != null) {
+                handlers.add(handler);
+            }
+        }
+
+        @Override
+        public void notifyChanged(final Notification notification) {
+            super.notifyChanged(notification);
+            for (final MeasureChangedHandler handler : handlers) {
+                dispatch(notification, handler);
+            }
+        }
+
+        private static void dispatch(final Notification notification, final MeasureChangedHandler measureChangeHandler) {
+            switch (notification.getEventType()) {
+                case Notification.ADD:
+                case Notification.ADD_MANY:
+                    if (notification.getNewValue() instanceof BaseMeasure) {
+                        measureChangeHandler.measureAdded(notification.getNewValue());
+                    } else if (notification.getNewValue() instanceof DerivedMeasure) {
+                        measureChangeHandler.measureAdded(notification.getNewValue());
+                    } else if (notification.getNewValue() instanceof Collection) {
+                        ((Collection) notification.getNewValue()).forEach(newValue -> {
+                            if (newValue instanceof BaseMeasure) {
+                                measureChangeHandler.measureAdded(newValue);
+                            } else if (newValue instanceof DerivedMeasure) {
+                                measureChangeHandler.measureAdded(newValue);
+                            }
+                        });
+                    } else if (notification.getFeatureID(DerivedMeasure.class) == MeasurePackage.DERIVED_MEASURE__TERMS) {
+                        measureChangeHandler.measureChanged(notification.getNotifier());
+                    }
+                    break;
+                case Notification.REMOVE:
+                case Notification.REMOVE_MANY:
+                    if (notification.getOldValue() instanceof BaseMeasure) {
+                        measureChangeHandler.measureRemoved(notification.getOldValue());
+                    } else if (notification.getOldValue() instanceof DerivedMeasure) {
+                        measureChangeHandler.measureRemoved(notification.getOldValue());
+                    } else if (notification.getOldValue() instanceof Collection) {
+                        ((Collection) notification.getOldValue()).forEach(oldValue -> {
+                            if (oldValue instanceof BaseMeasure) {
+                                measureChangeHandler.measureRemoved(oldValue);
+                            } else if (oldValue instanceof DerivedMeasure) {
+                                measureChangeHandler.measureRemoved(oldValue);
+                            }
+                        });
+                    } else if (notification.getFeatureID(DerivedMeasure.class) == MeasurePackage.DERIVED_MEASURE__TERMS) {
+                        measureChangeHandler.measureChanged(notification.getNotifier());
+                    }
+                    break;
+            }
+        }
     }
 
     @Override
