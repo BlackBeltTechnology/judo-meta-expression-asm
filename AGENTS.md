@@ -145,7 +145,7 @@ mvn clean install -P update-category-versions -f site/pom.xml
 - **Maven** 3.9.4 (wrapper: `./mvnw`)
 - **JUnit 5** (Jupiter) — Unit testing via Tycho surefire plugin
 - **Pax Exam** 4.13.5 + **Apache Karaf** 4.4.7 — OSGi integration testing
-- **JaCoCo** 0.8.12 — Code coverage
+- **JaCoCo** 0.8.16 — Code coverage
 - **SLF4J** 2.0.16 + **Logback** 1.5.12 — Logging
 
 ## Architecture pointers
