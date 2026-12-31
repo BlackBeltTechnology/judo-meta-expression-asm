@@ -77,7 +77,7 @@ order — `adapter-asm` produces the artifact every other module consumes.
 | `builder-jql-asm-test` | `…expression.builder.jql.asm.test`, `jar` | JUnit 5 coverage of extraction and binding: `AsmJqlExtractorTest`, `AsmJqlExpressionBuilderTest`, `AsmJqlExpressionBindingTest` — the last one asserts that extracted expressions land on the right attribute/reference/filter bindings. |
 | `feature-adapter-asm` | `…expression.adapter.asm.feature`, `eclipse-feature` | Installable Eclipse feature wrapping the `adapter-asm` plugin. Pure descriptor module — no sources. |
 | `feature-builder-jql-asm` | `…expression.builder.jql.asm.feature`, `eclipse-feature` | Installable Eclipse feature wrapping the `builder-jql-asm` plugin. Pure descriptor module — no sources. |
-| `osgi-itest` | `…expression.asm.osgi.test`, `jar` | Pax Exam integration tests that boot an Apache Karaf 4.4.7 container and assert both bundles resolve and wire there — the OSGi import/export check that unit tests structurally cannot make. |
+| `osgi-itest` | `…expression.asm.osgi.test`, `jar` | Pax Exam integration tests that boot an Apache Karaf 4.5.1 container and assert both bundles resolve and wire there — the OSGi import/export check that unit tests structurally cannot make. |
 | `site` | `…expression.asm.site`, `eclipse-repository` | Builds the Eclipse P2 update site aggregating both features, published for "Install New Software" and consumed as a P2 repository by downstream Tycho builds. Categories are declared in `site/category.xml`. |
 
 ## Build commands
@@ -144,7 +144,7 @@ mvn clean install -P update-category-versions -f site/pom.xml
 ### Build & quality
 - **Maven** 3.9.4 (wrapper: `./mvnw`)
 - **JUnit 5** (Jupiter) — Unit testing via Tycho surefire plugin
-- **Pax Exam** 4.13.5 + **Apache Karaf** 4.4.7 — OSGi integration testing
+- **Pax Exam** 4.13.5 + **Apache Karaf** 4.5.1 — OSGi integration testing
 - **JaCoCo** 0.8.16 — Code coverage
 - **SLF4J** 2.0.16 + **Logback** 1.5.12 — Logging
 
