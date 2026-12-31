@@ -794,15 +794,20 @@ public class AsmJqlExpressionBuilderTest extends ExecutionContextOnAsmTest {
     }
 
     @Test
-    public void testExternalVariablesAreNotAllowed() {
+    public void testSelfIsAllowedInLambda() {
         EClass order = findBase("Order");
-        assertThrows(JqlExpressionBuildException.class, () -> createExpression(order, "demo::entities::Order!filter(o | o == self)"));
+        assertThat(createExpression(order, "demo::entities::Order!filter(o | o == self)").toString(), containsString(" self)"));
+        assertThat(createExpression(order, "Order!filter(o | o == self)").toString(), containsString(" self)"));
     }
 
     @Test
-    public void testExternalVariablesAreNotAllowedWithShortenedNames() {
+    public void testOtherOuterVariablesAreNotAllowedInLambda() {
         EClass order = findBase("Order");
-        assertThrows(JqlExpressionBuildException.class, () -> createExpression(order, "Order!filter(o | o == self)"));
+        for (String type : new String[]{"demo::entities::Order", "Order"}) {
+            JqlExpressionBuildException exception = assertThrows(JqlExpressionBuildException.class,
+                    () -> createExpression(order, type + "!filter(o | " + type + "!exists(p | p == o))"));
+            assertThat(exception.getMessage(), containsString("Unknown symbol: o"));
+        }
     }
 
     @Test
