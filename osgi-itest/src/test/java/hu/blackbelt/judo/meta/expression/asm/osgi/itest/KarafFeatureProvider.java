@@ -49,7 +49,7 @@ public class KarafFeatureProvider {
     public static final String HAMCREST = "org.apache.servicemix.bundles.hamcrest";
 
     public static final Integer SERVICE_TIMEOUT = 30000;
-    public static final String KARAF_VERSION = "4.4.7";
+    public static final String KARAF_VERSION = "4.5.1";
 
     public static MavenArtifactUrlReference  karafUrl() {
         return maven()
